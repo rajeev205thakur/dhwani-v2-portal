@@ -1032,6 +1032,7 @@ function renderProductionDashboard_(sheet, prodSheet) {
 
   if (trackerRows.length) {
     const startDataRow = rPtr + 2;
+    sheet.getRange(startDataRow, 3, trackerRows.length, 1).setNumberFormat('@');
     const rng = sheet.getRange(startDataRow, 1, trackerRows.length, trkHdr.length);
     rng.setValues(trackerRows);
     rng.setBorder(true, true, true, true, true, true);
