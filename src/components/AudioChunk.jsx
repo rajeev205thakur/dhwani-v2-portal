@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { API_BASE } from '../config';
 
-export default function AudioChunk({ index, status, feedback, email, language, onStatusUpdate }) {
+export default function AudioChunk({ index, status, feedback, name, email, language, onStatusUpdate }) {
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
@@ -116,6 +116,7 @@ export default function AudioChunk({ index, status, feedback, email, language, o
     setUploadProgress(0);
     const formData = new FormData();
     formData.append('audio', file);
+    formData.append('name', name || '');
     formData.append('email', email);
     formData.append('language', language);
     formData.append('chunkIndex', index);

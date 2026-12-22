@@ -33,7 +33,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({ storage });
 
-const cleanStr = (val) => String(val ?? '').trim().toLowerCase();
+const cleanStr = (val) => String(val ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
 
 const isPortalClosed = (row) => {
   const access = cleanStr(row.get('Portal Access'));
@@ -66,16 +66,35 @@ const getSheet = async () => {
   throw new Error(`Tab '${process.env.GOOGLE_SHEET_TAB || 'Production Audio'}' not found in spreadsheet ${SHEET_ID}`);
 };
 
-const findUserRows = (rows, email, language = null) => {
+const findUserRows = (rows, email, language = null, name = null) => {
   const targetEmail = cleanStr(email);
   const targetLang = language ? cleanStr(language) : null;
-  return rows.filter((r) => {
+  const targetName = name ? cleanStr(name) : null;
+
+  const matches = rows.filter((r) => {
     const rEmail = cleanStr(r.get('Email ID'));
     if (!rEmail || rEmail !== targetEmail) return false;
-    if (!targetLang) return true;
-    const rLang = cleanStr(r.get('Language') || 'Not Assigned');
-    return rLang === targetLang;
+    if (targetLang) {
+      const rLang = cleanStr(r.get('Language') || 'Not Assigned');
+      if (rLang !== targetLang) return false;
+    }
+    return true;
   });
+
+  if (!targetName) return matches;
+
+  // Match contributor strictly by Name when multiple contributors share one vendor email
+  const exactMatches = matches.filter((r) => cleanStr(r.get('Name')) === targetName);
+  if (exactMatches.length > 0) return exactMatches;
+
+  if (matches.length === 1) {
+    const rName = cleanStr(matches[0].get('Name'));
+    if (rName && (rName.includes(targetName) || targetName.includes(rName))) {
+      return matches;
+    }
+  }
+
+  return [];
 };
 
 const safeUnlink = (filePath) => {
@@ -123,11 +142,14 @@ app.post('/api/login', async (req, res) => {
     }
 
     const rows = await sheet.getRows();
-    const userRows = findUserRows(rows, email);
+    const userRows = findUserRows(rows, email, null, name);
 
     if (userRows.length === 0) {
+      const emailOnlyMatches = findUserRows(rows, email);
       return res.status(401).json({
-        error: 'Your email is not in the approved V2 production list. Please contact Team YantraQ AI.'
+        error: emailOnlyMatches.length > 0
+          ? 'Name did not match our approved record for this email. Please enter your exact registered Full Name.'
+          : 'Your email is not in the approved V2 production list. Please contact Team YantraQ AI.'
       });
     }
 
@@ -257,16 +279,16 @@ const writeChunkToSheet = async (task, driveUrl) => {
       }
 
       const rows = await sheet.getRows();
-      const userRows = findUserRows(rows, task.email, task.language);
+      const userRows = findUserRows(rows, task.email, task.language, task.name);
 
       if (userRows.length === 0) {
-        console.error(`User row not found in sheet for email: ${task.email} (${task.language})`);
+        console.error(`User row not found in sheet for ${task.name || 'unknown'} <${task.email}> (${task.language})`);
         return;
       }
 
       for (const userRow of userRows) {
         if (isPortalClosed(userRow)) {
-          console.warn(`Skipped sheet write because portal was closed for ${task.email}`);
+          console.warn(`Skipped sheet write because portal was closed for ${task.name || task.email}`);
           continue;
         }
         userRow.set(`Audio ${task.chunkIndex}`, driveUrl);
@@ -274,7 +296,7 @@ const writeChunkToSheet = async (task, driveUrl) => {
         userRow.set(`Audio ${task.chunkIndex} Feedback`, '');
         await userRow.save();
       }
-      console.log(`Saved Audio ${task.chunkIndex} to sheet for ${task.email} (${task.language}).`);
+      console.log(`Saved Audio ${task.chunkIndex} to sheet for ${task.name || task.email} (${task.language}).`);
       return;
     } catch (sheetErr) {
       retries--;
@@ -345,7 +367,7 @@ const processUploadQueue = async () => {
 
 // 2. Upload Audio Chunk (Supports continuous 1..24+ chunks & rework re-uploads)
 app.post('/api/upload-audio', upload.single('audio'), async (req, res) => {
-  const { email, chunkIndex, language } = req.body;
+  const { name, email, chunkIndex, language } = req.body;
   const file = req.file;
 
   if (!email || !chunkIndex || !language || !file) {
@@ -363,7 +385,7 @@ app.post('/api/upload-audio', upload.single('audio'), async (req, res) => {
     const sheet = await getSheet();
     if (sheet) {
       const rows = await sheet.getRows();
-      const userRows = findUserRows(rows, email, language);
+      const userRows = findUserRows(rows, email, language, name);
       if (userRows.length === 0) {
         safeUnlink(file.path);
         return res.status(401).json({ error: 'Contributor record not found in Production Audio sheet.' });
@@ -381,9 +403,9 @@ app.post('/api/upload-audio', upload.single('audio'), async (req, res) => {
     // Proceed only if transient; keep queue resilient
   }
 
-  const safeEmail = email.replace(/[^a-zA-Z0-9]/g, '_');
+  const safeName = cleanStr(name || email).replace(/[^a-zA-Z0-9]/g, '_');
   const safeLang = language.replace(/[^a-zA-Z0-9]/g, '_');
-  const outputFilename = `${Date.now()}-${safeEmail}-${safeLang}-chunk${parsedChunk}.wav`;
+  const outputFilename = `${Date.now()}-${safeName}-${safeLang}-chunk${parsedChunk}.wav`;
   const outputPath = path.join(UPLOADS_DIR, outputFilename);
 
   // Respond immediately to prevent Render HTTP timeout while FFmpeg/Drive runs in queue
@@ -394,6 +416,7 @@ app.post('/api/upload-audio', upload.single('audio'), async (req, res) => {
   });
 
   uploadQueue.push({
+    name: name ? name.trim() : '',
     email: email.trim(),
     chunkIndex: parsedChunk,
     language: language.trim(),

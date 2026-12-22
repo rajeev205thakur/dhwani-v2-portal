@@ -12,6 +12,10 @@
 const DHWANI = Object.freeze({
   CLIENT_ID: '1CzL9HGHRzQN-OogNrVr86iQKyV7J6QIHkxbceAnFBFk',
   INTERNAL_ID: '1wnwwMEpN5y4b8CHzCVjg78cNWXWIGe8d9dRVDcejXpY',
+  CB_DATA_ID: '1tNobZ-NYWvaudj9vH_BWNY27y1rpKeMRLBgt0AoyZXg',
+  CB_FORM_TAB: 'Form responses 1',
+  SAMPLES_V2_ID: '1kIscbfLowwma-vZHwQXIa40byZ0lFJFjtBAA2ATR8x4',
+  SAMPLES_V2_TAB: 'Sample for V2',
   SAMPLE_TAB: 'Sampling Audio',
   PRODUCTION_TAB: 'Production Audio',
   DIRECTORY_TAB: 'Contributor Directory',
@@ -26,20 +30,21 @@ const DHWANI = Object.freeze({
   // Official Project Dhwani V2 Links
   GUIDE_URL: 'https://docs.google.com/document/d/1zP5BfcU-GDHMi_o2F-IEbmDRU_odS1P5yRXeHkrPnzI/edit?tab=t.0',
   LINKS_URL: 'https://docs.google.com/document/d/1zP5BfcU-GDHMi_o2F-IEbmDRU_odS1P5yRXeHkrPnzI/edit?tab=t.ylnenj31rcc4',
-  WHATSAPP_GROUP_URL: 'https://chat.whatsapp.com/KlTi9ACKllhJUidVFWUfaU',
+  WHATSAPP_GROUP_URL: 'https://chat.whatsapp.com/B6Spw2cRUb40F6QX4KXHpm',
   DISCORD_URL: 'https://discord.gg/2ZcQqqF3r',
   WEBSITE_URL: 'https://yantraqai.com/',
-  PORTAL_URL: 'https://dhwani-production.netlify.app/', // Update with your new V2 Netlify URL after deploy
+  PORTAL_URL: 'https://dhwani-v2-portal.netlify.app/', // Live V2 Netlify Portal URL
 
   // Email settings
   SENDER_ALIAS: 'yq.aiteam@gmail.com',
   SENDER_NAME: 'Team YantraQ AI',
-  AUTO_SEND_ONBOARDING_EMAIL: true
+  AUTO_SEND_ONBOARDING_EMAIL: true // Auto-send strictly from yq.aiteam@gmail.com (never personal Gmail)
 });
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Dhwani V2')
     .addItem('🔄 Sync Client & Refresh Dashboards', 'syncDhwaniV2')
+    .addItem('📇 Sync Contributor Directory Only', 'syncContributorDirectoryManual')
     .addItem('⚙️ Install / Repair Auto-Sync (5 min)', 'setupDhwaniV2')
     .addSeparator()
     .addItem('🔒 Close Selected Contributor Portal', 'closeSelectedContributorPortal')
@@ -75,6 +80,9 @@ function syncDhwaniV2() {
     const internal = SpreadsheetApp.openById(DHWANI.INTERNAL_ID);
     ensureTabsAndSchema_(internal);
 
+    const warnings = [];
+    syncContributorDirectory_(internal, warnings);
+
     const source = requireSheet_(client, DHWANI.SAMPLE_TAB);
     const target = requireSheet_(internal, DHWANI.SAMPLE_TAB);
 
@@ -86,91 +94,156 @@ function syncDhwaniV2() {
     target.getRange(1, 11, 1, 4).setValues([DHWANI.CLIENT_SYNC_HEADERS]);
     target.setFrozenRows(1);
 
-    const clientMap = new Map();
-    const duplicateKeys = new Set();
-    clientRows.slice(1).forEach(row => {
+    // Map existing rows in Internal Sampling Audio (including any staged draft rows)
+    const internalMap = new Map();
+    const internalStatusGrid = [];
+    targetRows.slice(1).forEach((row, idx) => {
+      internalStatusGrid.push([
+        String(row[10] || '').trim(),
+        String(row[11] || '').trim(),
+        String(row[12] || '').trim(),
+        String(row[13] || '').trim()
+      ]);
       if (!isSample_(row)) return;
       const key = sampleKey_(row);
-      if (!key) return;
-      if (clientMap.has(key)) duplicateKeys.add(key);
-      else clientMap.set(key, row);
+      if (key && !internalMap.has(key)) {
+        internalMap.set(key, { idx, row });
+      }
     });
-
-    const syncColsKN = [];
-    const approvedList = [];
-    const unmatched = [];
-    const byBatch = new Map();
-    const byLanguage = new Map();
-    const byBatchLanguage = new Map();
-    let matched = 0;
-    let total = 0;
-    let missingContact = 0;
 
     const directory = getDirectory_(internal);
     const v1 = getV1Exclusions_(internal);
     const production = requireSheet_(internal, DHWANI.PRODUCTION_TAB);
+    compactBlankProductionRows_(production);
     const existingProd = getExistingProduction_(production);
+    const samplingDash = internal.getSheetByName(DHWANI.SAMPLING_DASH_TAB);
+    const previousApprovedOrder = getPreviousSamplingApprovedOrder_(samplingDash, existingProd);
+
+    const clientKeysSeen = new Set();
+    const clientSpeakerKeys = new Set();
+    const clientSpeakerLang = new Map();
+    const duplicateKeys = new Set();
+    const approvedByKey = new Map();
+    const byBatch = new Map();
+    const byLanguage = new Map();
+    const byBatchLanguage = new Map();
+
+    let totalClient = 0;
+    let matchedExisting = 0;
+    let appendedFromClient = 0;
+    let missingContact = 0;
+
+    const currentApprovedKeys = new Set();
+    const currentApprovedNames = new Set();
     const newProductionRows = [];
     const contactBackfills = [];
+    const newInternalSampleRows = [];
 
-    targetRows.slice(1).forEach((row, index) => {
-      if (!isSample_(row)) {
-        syncColsKN.push(['', '', '', '']);
+    // Client Sheet ('Sampling Audio') is the SINGLE source of truth for Sampling Dashboard & Production
+    clientRows.slice(1).forEach(src => {
+      if (!isSample_(src)) return;
+      const key = sampleKey_(src);
+      if (!key) return;
+      if (clientKeysSeen.has(key)) {
+        duplicateKeys.add(key);
         return;
       }
-      total++;
-      const key = sampleKey_(row);
-      const src = key && !duplicateKeys.has(key) ? clientMap.get(key) : undefined;
-      let rawStatus = '';
-      let feedback = '';
-      let reworkFile = String(row[12] || '').trim(); // Preserve internal Col M if client Col M is empty
-      let comments = String(row[13] || '').trim();
-      let state = 'Pending';
+      clientKeysSeen.add(key);
+      totalClient++;
 
-      if (src) {
-        matched++;
-        rawStatus = String(src[10] || '').trim();
-        feedback = String(src[11] || '').trim();
-        const clientRework = String(src[12] || '').trim();
-        const clientComment = String(src[13] || '').trim();
-        if (clientRework) reworkFile = clientRework;
-        comments = clientComment;
-        state = classifyStatus_(rawStatus);
-      } else {
-        unmatched.push((index + 2) + ': ' + (row[5] || '') + ' (' + (row[3] || '') + ')');
+      // Check Name + Language duplication & multi-language rules (Email/Mobile may be shared by vendors)
+      const rowName = String(src[5] || '').trim();
+      const rowLang = String(src[3] || '').trim();
+      const rowPKey = personKey_(rowName, rowLang);
+      const rowNKey = clean_(rowName);
+      if (rowPKey) {
+        if (clientSpeakerKeys.has(rowPKey)) {
+          warnings.push('Duplicate Sample (Name + Language): ' + rowName + ' (' + rowLang + ')');
+        } else {
+          clientSpeakerKeys.add(rowPKey);
+        }
+      }
+      if (rowNKey && rowLang) {
+        const prevLang = clientSpeakerLang.get(rowNKey);
+        if (prevLang && clean_(prevLang) !== clean_(rowLang)) {
+          warnings.push('Multi-Language Duplicate in Sampling: ' + rowName + ' (' + prevLang + ' & ' + rowLang + ')');
+        } else if (!prevLang) {
+          clientSpeakerLang.set(rowNKey, rowLang);
+        }
       }
 
-      syncColsKN.push([rawStatus, feedback, reworkFile, comments]);
-      bump_(byBatch, clean_(row[1]) || '(No batch)', state);
-      bump_(byLanguage, clean_(row[3]) || '(No language)', state);
-      bump_(byBatchLanguage,
-        (clean_(row[1]) || '(No batch)') + '\u0001' + (clean_(row[3]) || '(No language)'), state);
+      const rawStatus = String(src[10] || '').trim();
+      const feedback = String(src[11] || '').trim();
+      const clientRework = String(src[12] || '').trim();
+      const comments = String(src[13] || '').trim();
+      const state = classifyStatus_(rawStatus);
 
-      if (state === 'Approved' && src) {
-        const srNo = String(row[0] || '').trim();
-        const batch = String(row[1] || '').trim();
-        const name = String(row[5] || '').trim();
-        const lang = String(row[3] || '').trim();
+      const intHit = internalMap.get(key);
+      if (intHit) {
+        matchedExisting++;
+        const existingRework = String(intHit.row[12] || '').trim();
+        internalStatusGrid[intHit.idx] = [
+          rawStatus,
+          feedback,
+          clientRework || existingRework,
+          comments
+        ];
+      } else {
+        appendedFromClient++;
+        const row14 = [];
+        for (let c = 0; c < 14; c++) {
+          row14.push(src[c] == null ? '' : String(src[c]).trim());
+        }
+        newInternalSampleRows.push(row14);
+      }
+
+      const batchLabel = clean_(src[1]) || '(No batch)';
+      const langLabel = clean_(src[3]) || '(No language)';
+      bump_(byBatch, batchLabel, state);
+      bump_(byLanguage, langLabel, state);
+      bump_(byBatchLanguage, batchLabel + '\u0001' + langLabel, state);
+
+      if (state === 'Approved') {
+        const srNo = String(src[0] || '').trim();
+        const batch = String(src[1] || '').trim();
+        const name = String(src[5] || '').trim();
+        const lang = String(src[3] || '').trim();
         const personKey = personKey_(name, lang);
-        const info = directory.get(personKey) || directory.byName.get(clean_(name)) || { email: '', mobile: '' };
+        const info = lookupDirectoryContact_(directory, name, lang);
 
-        approvedList.push({
-          srNo, batch, language: lang, name,
-          email: info.email || '',
-          mobile: info.mobile || '',
-          status: rawStatus || 'Approved'
-        });
+        if (!info.email || !info.mobile) {
+          missingContact++;
+          warnings.push('Missing Directory contact for Approved speaker: ' + name + ' (' + lang + ')');
+        }
 
-        // Strict V2 rules: V1 contributors cannot enter V2; 1 language per contributor only
-        if (!personKey || v1.names.has(clean_(name))) return;
-        if (info.email && v1.emails.has(clean_(info.email))) return;
-        if (!info.email) missingContact++;
+        if (personKey && !approvedByKey.has(personKey)) {
+          approvedByKey.set(personKey, {
+            srNo, batch, language: lang, name,
+            email: info.email || '',
+            mobile: info.mobile || '',
+            status: rawStatus || 'Approved'
+          });
+        }
 
-        const alreadyInProd = existingProd.byPersonKey.has(personKey) ||
-          existingProd.byName.has(clean_(name)) ||
-          (info.email && existingProd.byEmail.has(clean_(info.email)));
+        // Strict V2 rules: V1 contributors cannot enter V2 (checked by Name only; vendor emails may be shared)
+        if (!personKey) return;
+        if (v1.names.has(clean_(name))) {
+          warnings.push('V1 Duplicate Blocked from Production: ' + name + ' (' + lang + ') matches Delivered for V1');
+          return;
+        }
 
-        if (!alreadyInProd) {
+        // Strict V2 rule: 1 language per contributor only; never deduplicate by Email/Mobile
+        const exactProdEntry = existingProd.byPersonKey.get(personKey);
+        const sameNameProdEntry = existingProd.byName.get(clean_(name));
+        if (!exactProdEntry && sameNameProdEntry && clean_(sameNameProdEntry.lang) !== clean_(lang)) {
+          warnings.push('Multi-Language Duplicate Blocked in Production: ' + name + ' (' + lang + ' skipped; already in ' + sameNameProdEntry.lang + ')');
+          return;
+        }
+
+        currentApprovedKeys.add(personKey);
+        currentApprovedNames.add(clean_(name));
+
+        if (!exactProdEntry) {
           let emailStatus = 'Pending';
           if (DHWANI.AUTO_SEND_ONBOARDING_EMAIL && info.email) {
             const sentResult = trySendOnboardingEmail_(name, info.email, lang);
@@ -178,46 +251,107 @@ function syncDhwaniV2() {
           } else if (!info.email) {
             emailStatus = 'No Email';
           }
-          newProductionRows.push([name, info.email, info.mobile, lang, emailStatus, false, 'Open']);
-          existingProd.byPersonKey.set(personKey, { row: -1, email: info.email, mobile: info.mobile });
-          existingProd.byName.add(clean_(name));
-          if (info.email) existingProd.byEmail.add(clean_(info.email));
-        } else {
-          const found = existingProd.byPersonKey.get(personKey);
-          if (found && found.row > 1) {
-            if (!found.email && info.email) contactBackfills.push({ row: found.row, col: 2, val: info.email });
-            if (!found.mobile && info.mobile) contactBackfills.push({ row: found.row, col: 3, val: info.mobile });
+          const createdEntry = { row: -1, email: info.email, mobile: info.mobile, lang };
+          newProductionRows.push([name, info.email, formatPhoneText_(info.mobile), lang, emailStatus, false, 'Open']);
+          existingProd.byPersonKey.set(personKey, createdEntry);
+          if (!sameNameProdEntry) existingProd.byName.set(clean_(name), createdEntry);
+        } else if (exactProdEntry.row > 1) {
+          if (!exactProdEntry.email && info.email) {
+            contactBackfills.push({ row: exactProdEntry.row, col: 2, val: info.email, isPhone: false });
+            exactProdEntry.email = info.email;
+          }
+          if (!exactProdEntry.mobile && info.mobile) {
+            contactBackfills.push({ row: exactProdEntry.row, col: 3, val: formatPhoneText_(info.mobile), isPhone: true });
+            exactProdEntry.mobile = info.mobile;
+          }
+          const stLower = clean_(exactProdEntry.emailStatus);
+          if (DHWANI.AUTO_SEND_ONBOARDING_EMAIL && info.email && !stLower.startsWith('sent')) {
+            const sentResult = trySendOnboardingEmail_(name, info.email, lang);
+            const newSt = sentResult.ok ? ('Sent (' + formatToday_() + ')') : ('Error: ' + sentResult.error);
+            if (newSt !== exactProdEntry.emailStatus) {
+              contactBackfills.push({ row: exactProdEntry.row, col: 5, val: newSt, isPhone: false });
+              exactProdEntry.emailStatus = newSt;
+            }
           }
         }
       }
     });
 
-    // Write K:N in Internal Sampling Audio
-    if (syncColsKN.length) {
-      target.getRange(2, 11, syncColsKN.length, 4).setValues(syncColsKN);
+    // Preserve strict bottom-append order for Approved Speakers List on Sampling Dashboard
+    const approvedList = [];
+    const pushedApprovedKeys = new Set();
+    previousApprovedOrder.forEach(pKey => {
+      if (approvedByKey.has(pKey) && !pushedApprovedKeys.has(pKey)) {
+        approvedList.push(approvedByKey.get(pKey));
+        pushedApprovedKeys.add(pKey);
+      }
+    });
+    approvedByKey.forEach((item, pKey) => {
+      if (!pushedApprovedKeys.has(pKey)) {
+        approvedList.push(item);
+        pushedApprovedKeys.add(pKey);
+      }
+    });
+
+    // Count staged draft rows in Internal Sampling Audio (kept untouched, NOT counted on Dashboard)
+    let stagedDrafts = 0;
+    targetRows.slice(1).forEach(row => {
+      if (!isSample_(row)) return;
+      const key = sampleKey_(row);
+      if (key && !clientKeysSeen.has(key)) stagedDrafts++;
+    });
+
+    // Update K:N on existing Internal Sampling Audio rows & append any missing Client rows at the bottom
+    if (internalStatusGrid.length) {
+      target.getRange(2, 11, internalStatusGrid.length, 4).setValues(internalStatusGrid);
     }
-    if (target.getLastRow() > syncColsKN.length + 1) {
-      target.getRange(syncColsKN.length + 2, 11, target.getLastRow() - syncColsKN.length - 1, 4).clearContent();
+    if (newInternalSampleRows.length) {
+      const lastSampleRow = Math.max(getLastDataRow_(target, 1), getLastDataRow_(target, 6));
+      const appendStart = Math.max(lastSampleRow + 1, 2);
+      target.getRange(appendStart, 1, newInternalSampleRows.length, 14).setValues(newInternalSampleRows);
+    }
+    const finalSampleLastRow = Math.max(getLastDataRow_(target, 1), getLastDataRow_(target, 6));
+    if (finalSampleLastRow >= 2) {
+      const allColKN = target.getRange(2, 11, finalSampleLastRow - 1, 4).getDisplayValues();
+      colorSamplingStatuses_(target, allColKN);
     }
 
-    // Append new approved contributors to Production Audio (Cols A:G only)
+    // Remove stale 0-audio rows from Production Audio if no longer Approved (or V1-blocked)
+    removeStaleUnstartedProductionRows_(production, currentApprovedKeys);
+
+    // Append new approved contributors strictly at the bottom of Production Audio
     if (newProductionRows.length) {
-      const startRow = Math.max(production.getLastRow() + 1, 2);
+      const lastDataRow = getLastDataRow_(production, 1);
+      const startRow = Math.max(lastDataRow + 1, 2);
+      production.getRange(startRow, 3, newProductionRows.length, 1).setNumberFormat('@');
       production.getRange(startRow, 1, newProductionRows.length, 7).setValues(newProductionRows);
-      applyProductionValidations_(production);
     }
-    contactBackfills.forEach(u => production.getRange(u.row, u.col).setValue(u.val));
+    contactBackfills.forEach(u => {
+      const cell = production.getRange(u.row, u.col);
+      if (u.isPhone) cell.setNumberFormat('@');
+      cell.setValue(u.val);
+    });
+    applyProductionValidations_(production);
 
-    renderSamplingDashboard_(internal.getSheetByName(DHWANI.SAMPLING_DASH_TAB), {
-      total, matched, unmatched, duplicateKeys: [...duplicateKeys],
-      byBatch, byLanguage, byBatchLanguage, approvedList,
-      newProduction: newProductionRows.length, missingContact
+    renderSamplingDashboard_(samplingDash, {
+      total: totalClient,
+      matched: matchedExisting,
+      appendedFromClient,
+      stagedDrafts,
+      duplicateKeys: [...duplicateKeys],
+      warnings,
+      byBatch,
+      byLanguage,
+      byBatchLanguage,
+      approvedList,
+      newProduction: newProductionRows.length,
+      missingContact
     });
 
     renderProductionDashboard_(internal.getSheetByName(DHWANI.PRODUCTION_DASH_TAB), production);
 
     SpreadsheetApp.flush();
-    console.log('Dhwani V2 sync complete: ' + matched + '/' + total + ' samples matched; +' + newProductionRows.length + ' production rows.');
+    console.log('Dhwani V2 sync complete: ' + totalClient + ' client samples, ' + stagedDrafts + ' internal drafts, +' + newProductionRows.length + ' production rows.');
   } finally {
     lock.releaseLock();
   }
@@ -264,7 +398,7 @@ function ensureTabsAndSchema_(internal) {
       const updated = vals.map(r => {
         const name = String(r[0] || '').trim();
         const lang = String(r[3] || '').trim();
-        const info = directory.get(personKey_(name, lang)) || directory.byName.get(clean_(name)) || { mobile: '' };
+        const info = lookupDirectoryContact_(directory, name, lang);
         return [
           r[0],
           r[1],
@@ -284,35 +418,150 @@ function ensureTabsAndSchema_(internal) {
   prod.getRange('A1:G1').setFontWeight('bold').setBackground('#0d2c4d').setFontColor('#ffffff');
   prod.setFrozenRows(1);
   prod.setFrozenColumns(4);
+  applySamplingValidationsAndColors_(requireSheet_(internal, DHWANI.SAMPLE_TAB));
   applyProductionValidations_(prod);
 }
 
-function applyProductionValidations_(prod) {
-  const maxRows = Math.max(50, prod.getLastRow() + 20);
-  // WhatsApp Joined checkboxes (Col F)
-  const cbRule = SpreadsheetApp.newDataValidation().requireCheckbox().build();
-  prod.getRange(2, 6, maxRows - 1, 1).setDataValidation(cbRule);
+function applySamplingValidationsAndColors_(sampleSheet) {
+  const maxRows = Math.max(100, sampleSheet.getLastRow() + 30);
+  const kRange = sampleSheet.getRange(2, 11, maxRows - 1, 1);
+  const sampleRule = SpreadsheetApp.newDataValidation()
+    .requireValueInList(['Approved', 'Rework', 'Rejected', 'Pending'], true)
+    .setAllowInvalid(true)
+    .build();
+  kRange.setDataValidation(sampleRule);
+  installStatusColorRules_(sampleSheet, [kRange], true);
+}
 
-  // Portal Access dropdown (Col G)
+function colorSamplingStatuses_(sampleSheet, syncColsKN) {
+  const bgs = [];
+  const fgs = [];
+  const weights = [];
+  syncColsKN.forEach(r => {
+    const st = classifyStatus_(r[0]);
+    if (st === 'Approved') {
+      bgs.push(['#d9ead3']); fgs.push(['#137333']); weights.push(['bold']);
+    } else if (st === 'Rework') {
+      bgs.push(['#fff2cc']); fgs.push(['#9a3412']); weights.push(['bold']);
+    } else if (st === 'Rejected') {
+      bgs.push(['#f4cccc']); fgs.push(['#9c1010']); weights.push(['bold']);
+    } else if (String(r[0] || '').trim()) {
+      bgs.push(['#e8f0fe']); fgs.push(['#0b2d59']); weights.push(['bold']);
+    } else {
+      bgs.push([null]); fgs.push(['#202124']); weights.push(['normal']);
+    }
+  });
+  if (bgs.length) {
+    const rng = sampleSheet.getRange(2, 11, bgs.length, 1);
+    rng.setBackgrounds(bgs).setFontColors(fgs).setFontWeights(weights);
+  }
+}
+
+function installStatusColorRules_(sheet, ranges, includePending) {
+  const statusWords = ['In Review', 'Approved', 'Rework', 'Rejected', 'Pending', 'Fail', 'Pass'];
+  const existing = sheet.getConditionalFormatRules().filter(rule => {
+    const cond = rule.getBooleanCondition();
+    if (!cond) return true;
+    const vals = cond.getCriteriaValues() || [];
+    const valStr = String(vals[0] || '').trim();
+    return !statusWords.includes(valStr);
+  });
+
+  const makeRule = (text, bg, fg) => SpreadsheetApp.newConditionalFormatRule()
+    .whenTextEqualTo(text)
+    .setBackground(bg)
+    .setFontColor(fg)
+    .setBold(true)
+    .setRanges(ranges)
+    .build();
+
+  const newRules = [
+    makeRule('Approved', '#d9ead3', '#137333'),
+    makeRule('Rework', '#fff2cc', '#9a3412'),
+    makeRule('Rejected', '#f4cccc', '#9c1010'),
+    makeRule('In Review', '#cfe2f3', '#0b2d59')
+  ];
+  if (includePending) {
+    newRules.push(makeRule('Pending', '#e8f0fe', '#0b2d59'));
+  }
+  sheet.setConditionalFormatRules([...newRules, ...existing]);
+}
+
+function applyProductionValidations_(prod) {
+  const lastDataRow = getLastDataRow_(prod, 1);
+  // Clear stray checkboxes/validations below actual contributors so getLastRow stays clean
+  const maxGridRows = prod.getMaxRows();
+  if (maxGridRows > lastDataRow) {
+    const clearStart = Math.max(2, lastDataRow + 1);
+    const clearCount = maxGridRows - clearStart + 1;
+    if (clearCount > 0) {
+      prod.getRange(clearStart, 6, clearCount, 2).clearDataValidations().clearContent();
+    }
+  }
+  if (lastDataRow < 2) return;
+
+  // WhatsApp Joined checkboxes (Col F) for existing contributor rows only
+  const cbRule = SpreadsheetApp.newDataValidation().requireCheckbox().build();
+  prod.getRange(2, 6, lastDataRow - 1, 1).setDataValidation(cbRule);
+
+  // Portal Access dropdown (Col G) for existing contributor rows only
   const portalRule = SpreadsheetApp.newDataValidation()
     .requireValueInList(['Open', 'Closed'], true)
     .setAllowInvalid(false)
     .build();
-  prod.getRange(2, 7, maxRows - 1, 1).setDataValidation(portalRule);
+  prod.getRange(2, 7, lastDataRow - 1, 1).setDataValidation(portalRule);
 
-  // Audio N Status dropdowns
+  // Audio N Status dropdowns & conditional colors (In Review, Approved, Rework, Rejected)
   const lastCol = prod.getLastColumn();
   if (lastCol >= 8) {
     const headers = prod.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
     const statusRule = SpreadsheetApp.newDataValidation()
-      .requireValueInList(['In Review', 'Approved', 'Rework', 'Fail'], true)
+      .requireValueInList(['In Review', 'Approved', 'Rework', 'Rejected'], true)
       .setAllowInvalid(true)
       .build();
+    const applyRows = Math.max(100, lastDataRow + 20);
+    const statusRanges = [];
     headers.forEach((h, idx) => {
       if (clean_(h).endsWith('status')) {
-        prod.getRange(2, idx + 1, maxRows - 1, 1).setDataValidation(statusRule);
+        const rng = prod.getRange(2, idx + 1, applyRows - 1, 1);
+        rng.setDataValidation(statusRule);
+        statusRanges.push(rng);
       }
     });
+    if (statusRanges.length) {
+      installStatusColorRules_(prod, statusRanges, false);
+    }
+  }
+}
+
+function getLastDataRow_(sheet, colIndex) {
+  const maxR = sheet.getLastRow();
+  if (maxR < 1) return 1;
+  const vals = sheet.getRange(1, colIndex, maxR, 1).getDisplayValues();
+  for (let i = vals.length - 1; i >= 0; i--) {
+    if (String(vals[i][0] || '').trim() !== '') return i + 1;
+  }
+  return 1;
+}
+
+function removeStaleUnstartedProductionRows_(production, approvedKeys) {
+  const lastCol = Math.max(8, production.getLastColumn());
+  const lastRow = getLastDataRow_(production, 1);
+  if (lastRow < 2) return;
+  const rows = production.getRange(2, 1, lastRow - 1, lastCol).getDisplayValues();
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const name = String(r[0] || '').trim();
+    const email = String(r[1] || '').trim();
+    const lang = String(r[3] || '').trim();
+    if (!name && !email) continue;
+    const hasUploadedAudio = r.slice(7).some(cell => String(cell || '').trim() !== '');
+    if (hasUploadedAudio) continue; // Never delete anyone who already uploaded audio
+    const key = personKey_(name, lang);
+    const isStillApproved = key && approvedKeys.has(key);
+    if (!isStillApproved) {
+      production.deleteRow(i + 2);
+    }
   }
 }
 
@@ -346,15 +595,18 @@ function setSelectedPortalAccess_(newState) {
     targetRow = activeRange.getRow();
   } else if (tabName === DHWANI.PRODUCTION_DASH_TAB) {
     const rowVals = activeSheet.getRange(activeRange.getRow(), 1, 1, 4).getDisplayValues()[0];
-    const targetEmail = clean_(rowVals[1]);
     const targetName = clean_(rowVals[0]);
+    const targetLang = clean_(rowVals[3]);
     if (!targetName) {
       ui.alert('Please select a contributor row inside the Contributor Tracker table.');
       return;
     }
-    const prodVals = prod.getRange(2, 1, Math.max(1, prod.getLastRow() - 1), 2).getDisplayValues();
+    const prodLast = getLastDataRow_(prod, 1);
+    const prodVals = prodLast >= 2 ? prod.getRange(2, 1, prodLast - 1, 4).getDisplayValues() : [];
     for (let i = 0; i < prodVals.length; i++) {
-      if ((targetEmail && clean_(prodVals[i][1]) === targetEmail) || clean_(prodVals[i][0]) === targetName) {
+      const pName = clean_(prodVals[i][0]);
+      const pLang = clean_(prodVals[i][3]);
+      if (pName === targetName && (!targetLang || !pLang || pLang === targetLang)) {
         targetRow = i + 2;
         break;
       }
@@ -391,105 +643,161 @@ function setSelectedPortalAccess_(newState) {
  * AUTOMATIC & MANUAL ONBOARDING EMAIL (FROM YANTRAQ MAIL)
  * ============================================================================ */
 
+function canSendAsOfficialYantraQ_() {
+  const target = clean_(DHWANI.SENDER_ALIAS);
+  try {
+    const eff = clean_(Session.getEffectiveUser().getEmail());
+    if (eff === target) return { ok: true, isAlias: false, effective: eff };
+    const aliases = GmailApp.getAliases().map(a => clean_(a));
+    if (aliases.includes(target)) return { ok: true, isAlias: true, effective: eff };
+    return { ok: false, effective: Session.getEffectiveUser().getEmail() || 'unknown' };
+  } catch (err) {
+    return { ok: false, effective: 'unknown', error: err.message };
+  }
+}
+
 function sendPendingOnboardingEmails() {
+  const ui = SpreadsheetApp.getUi();
+  const senderCheck = canSendAsOfficialYantraQ_();
+  if (!senderCheck.ok) {
+    ui.alert(
+      '❌ Personal Gmail Blocked',
+      'Onboarding emails can ONLY be sent from ' + DHWANI.SENDER_ALIAS + ' (never from personal email: ' + senderCheck.effective + ').\n\n' +
+      'To send from ' + DHWANI.SENDER_ALIAS + ':\n' +
+      '1. Re-install/run the script while signed in as ' + DHWANI.SENDER_ALIAS + ', OR\n' +
+      '2. Add ' + DHWANI.SENDER_ALIAS + ' under Gmail > Settings > Accounts > "Send mail as".',
+      ui.ButtonSet.OK
+    );
+    return;
+  }
+
   const internal = SpreadsheetApp.openById(DHWANI.INTERNAL_ID);
   const prod = requireSheet_(internal, DHWANI.PRODUCTION_TAB);
-  const lastRow = prod.getLastRow();
+  const lastRow = getLastDataRow_(prod, 1);
   if (lastRow < 2) {
-    SpreadsheetApp.getUi().alert('No contributors in Production Audio yet.');
+    ui.alert('No contributors in Production Audio yet.');
     return;
   }
 
   const rows = prod.getRange(2, 1, lastRow - 1, 5).getDisplayValues();
-  let sentCount = 0;
-  let skippedCount = 0;
-
+  const pendingTargets = [];
   rows.forEach((r, idx) => {
     const name = String(r[0] || '').trim();
     const email = String(r[1] || '').trim();
     const lang = String(r[3] || '').trim();
     const status = String(r[4] || '').trim();
-    if (!name || !email || !email.includes('@')) {
-      skippedCount++;
-      return;
-    }
-    if (status.toLowerCase().startsWith('sent')) {
-      skippedCount++;
-      return;
-    }
-    const res = trySendOnboardingEmail_(name, email, lang);
-    prod.getRange(idx + 2, 5).setValue(res.ok ? ('Sent (' + formatToday_() + ')') : ('Error: ' + res.error));
+    if (!name || !email || !email.includes('@')) return;
+    if (status.toLowerCase().startsWith('sent')) return;
+    pendingTargets.push({ rowNum: idx + 2, name, email, lang });
+  });
+
+  if (!pendingTargets.length) {
+    ui.alert('All contributors with valid emails already have onboarding emails marked Sent.');
+    return;
+  }
+
+  const preview = pendingTargets.slice(0, 8).map(t => '• ' + t.name + ' (' + t.lang + ') — ' + t.email).join('\n') +
+    (pendingTargets.length > 8 ? ('\n...and ' + (pendingTargets.length - 8) + ' more') : '');
+  const confirm = ui.alert(
+    'Send ' + pendingTargets.length + ' Onboarding Email(s) from ' + DHWANI.SENDER_ALIAS + '?',
+    preview,
+    ui.ButtonSet.YES_NO
+  );
+  if (confirm !== ui.Button.YES) return;
+
+  let sentCount = 0;
+  pendingTargets.forEach(t => {
+    const res = trySendOnboardingEmail_(t.name, t.email, t.lang);
+    prod.getRange(t.rowNum, 5).setValue(res.ok ? ('Sent (' + formatToday_() + ')') : ('Error: ' + res.error));
     if (res.ok) sentCount++;
   });
 
   renderProductionDashboard_(internal.getSheetByName(DHWANI.PRODUCTION_DASH_TAB), prod);
-  SpreadsheetApp.getUi().alert('✅ Sent ' + sentCount + ' onboarding email(s). Skipped: ' + skippedCount + '.');
+  ui.alert('✅ Sent ' + sentCount + ' onboarding email(s) from ' + DHWANI.SENDER_ALIAS + '.');
 }
 
 function trySendOnboardingEmail_(name, email, language) {
+  const senderCheck = canSendAsOfficialYantraQ_();
+  if (!senderCheck.ok) {
+    return { ok: false, error: 'Blocked (Use ' + DHWANI.SENDER_ALIAS + ')' };
+  }
+
   const subject = 'Congratulations! Selected for Project Dhwani V2 Production (' + language + ') — YantraQ AI';
   const plainBody =
     'Hi ' + name + ',\n\n' +
     'Congratulations! Your voice sample for ' + language + ' has been APPROVED for Project Dhwani V2 production with YantraQ AI Private Limited.\n\n' +
-    'MANDATORY NEXT STEPS BEFORE RECORDING:\n' +
-    '1. Read the full Production Guidelines: ' + DHWANI.GUIDE_URL + '\n' +
-    '2. Join our Mandatory WhatsApp Production Group: ' + DHWANI.WHATSAPP_GROUP_URL + '\n' +
-    '3. Join YantraQ Discord Community: ' + DHWANI.DISCORD_URL + '\n' +
-    '4. Open Important Links (Consent Form, Video Guide & War Room): ' + DHWANI.LINKS_URL + '\n' +
+    'PROJECT OVERVIEW:\n' +
+    '- Total Output: 24 chunks x 5-6 minutes each (~2 hours total, single-person mono recording)\n' +
+    '- Payout: Rs. 750 per hour of approved audio (Rs. 1,500 total), processed within a maximum of 45 days from your first production submission\n' +
+    '- Workflow: Batch 1 (Chunks 1-12) within 24-48 hours -> wait for team approval -> Batch 2 (Chunks 13-24) within 24-48 hours\n\n' +
+    'MANDATORY STEPS BEFORE RECORDING:\n' +
+    '1. Join WhatsApp Production Group (Mandatory): ' + DHWANI.WHATSAPP_GROUP_URL + '\n' +
+    '2. Read Full V2 Production Guidelines: ' + DHWANI.GUIDE_URL + '\n' +
+    '3. Open Important Links (Consent Form, Noise-Removal Video Guide & War Room): ' + DHWANI.LINKS_URL + '\n' +
+    '4. Join YantraQ Discord Support: ' + DHWANI.DISCORD_URL + '\n' +
     '5. Production Recording Portal: ' + DHWANI.PORTAL_URL + '\n\n' +
-    'Important Reminders:\n' +
-    '- Complete Batch 1 (first 12 chunks, 5-6 mins each) within 24-48 hours of onboarding.\n' +
-    '- Wait for our team approval before starting Batch 2 (next 12 chunks).\n' +
-    '- Background noise removal is mandatory BEFORE uploading to the portal.\n\n' +
+    'IMPORTANT QUALITY RULES:\n' +
+    '- Strictly silent room, natural conversational flow (not script reading), NO background noise.\n' +
+    '- Removing background noise BEFORE uploading to the portal is mandatory.\n' +
+    '- Use only your single assigned language (' + language + ').\n' +
+    '- If rework is requested (within 1 month window), resubmit within 24-48 hours.\n\n' +
     'Best regards,\nTeam YantraQ AI\n' + DHWANI.WEBSITE_URL;
 
-  const htmlBody =
-    '<div style="margin:0;background:#f1f5fa;padding:24px 10px;font-family:Arial,Helvetica,sans-serif;color:#1d3650;">' +
-    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #dbe6f2;">' +
-    '<tr><td style="background:#0d2c4d;padding:24px;text-align:center;">' +
-    '<div style="display:inline-block;background:#f97316;color:#fff;font-size:11px;font-weight:700;padding:4px 12px;border-radius:999px;">YANTRAQ AI · PROJECT DHWANI V2</div>' +
-    '<h1 style="color:#ffffff;font-size:24px;margin:10px 0 6px;">🎉 Congratulations, ' + escapeHtml_(name) + '!</h1>' +
-    '<div style="color:#dcecf7;font-size:14px;">You are approved for <strong>' + escapeHtml_(language) + '</strong> Production</div>' +
-    '</td></tr>' +
-    '<tr><td style="padding:24px 28px;font-size:14.5px;line-height:1.7;">' +
-    '<p style="margin:0 0 12px;">Your sample has passed review! You can now begin Phase 2 production (24 chunks × 5–6 minutes = 2 hours total, ₹750/hr = <strong>₹1,500</strong>).</p>' +
-    '<div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:10px;padding:14px 16px;margin:14px 0;">' +
-    '<strong style="color:#9a3412;">🚨 Mandatory Steps Before Recording:</strong><br>' +
-    '1. <strong>Join the WhatsApp Production Group (Mandatory):</strong> <a href="' + DHWANI.WHATSAPP_GROUP_URL + '">Join WhatsApp Group</a><br>' +
-    '2. <strong>Read V2 Production Guidelines:</strong> <a href="' + DHWANI.GUIDE_URL + '">Open Production Guide</a><br>' +
-    '3. <strong>Submit Consent Form &amp; Watch Noise-Removal Video Guide:</strong> <a href="' + DHWANI.LINKS_URL + '">Open Important Links</a><br>' +
-    '4. <strong>Join Discord Support:</strong> <a href="' + DHWANI.DISCORD_URL + '">Join Discord</a><br>' +
-    '5. <strong>Production Recording Portal:</strong> <a href="' + DHWANI.PORTAL_URL + '">' + DHWANI.PORTAL_URL + '</a>' +
-    '</div>' +
-    '<div style="background:#edf6fb;border-radius:10px;padding:14px 16px;font-size:13.5px;">' +
-    '<strong>Key Production Rules:</strong><br>' +
-    '• <strong>Batch 1 (Chunks 1–12):</strong> Submit within <strong>24–48 hours</strong>, then wait for team approval.<br>' +
-    '• <strong>Batch 2 (Chunks 13–24):</strong> Submit within <strong>24–48 hours</strong> after Batch 1 approval.<br>' +
-    '• <strong>Noise Cleanup:</strong> Removing background noise BEFORE uploading is mandatory.<br>' +
-    '• <strong>Payout:</strong> Processed within a max of 45 days from your first production submission.' +
-    '</div>' +
-    '<p style="margin:18px 0 0;">Best regards,<br><strong>Team YantraQ AI</strong><br><a href="' + DHWANI.WEBSITE_URL + '">' + DHWANI.WEBSITE_URL + '</a></p>' +
-    '</td></tr></table></div>';
+  const htmlBody = buildOnboardingEmailHtml_(name, language);
 
   try {
-    // Use yq.aiteam@gmail.com if running under it or configured as Gmail Send-As alias
-    GmailApp.sendEmail(email, subject, plainBody, {
-      from: DHWANI.SENDER_ALIAS,
-      name: DHWANI.SENDER_NAME,
-      htmlBody: htmlBody
-    });
+    const opts = { name: DHWANI.SENDER_NAME, htmlBody: htmlBody };
+    if (senderCheck.isAlias) opts.from = DHWANI.SENDER_ALIAS;
+    GmailApp.sendEmail(email, subject, plainBody, opts);
     return { ok: true };
-  } catch (aliasErr) {
-    try {
-      GmailApp.sendEmail(email, subject, plainBody, {
-        name: DHWANI.SENDER_NAME,
-        htmlBody: htmlBody
-      });
-      return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err.message };
-    }
+  } catch (err) {
+    return { ok: false, error: err.message };
   }
+}
+
+function buildOnboardingEmailHtml_(name, language) {
+  return (
+    '<div style="margin:0;background:#eef3f9;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#1d3650;">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #d7e3f1;">' +
+    '<tr><td style="background:#0d2c4d;padding:28px 26px;text-align:center;border-bottom:4px solid #f97316;">' +
+    '<div style="display:inline-block;background:#f97316;color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.8px;padding:5px 14px;border-radius:999px;">YANTRAQ AI · PROJECT DHWANI V2</div>' +
+    '<h1 style="color:#ffffff;font-size:24px;line-height:1.3;margin:14px 0 6px;">Congratulations, ' + escapeHtml_(name) + '!</h1>' +
+    '<div style="color:#dcecf7;font-size:14.5px;">You have been selected for <strong style="color:#ffffff;">' + escapeHtml_(language) + '</strong> Production</div>' +
+    '</td></tr>' +
+    '<tr><td style="padding:26px 28px;font-size:14.5px;line-height:1.65;color:#1e293b;">' +
+    '<p style="margin:0 0 14px;">Hi <strong>' + escapeHtml_(name) + '</strong>,</p>' +
+    '<p style="margin:0 0 16px;">Your voice sample for <strong>' + escapeHtml_(language) + '</strong> has passed quality review! Welcome to <strong>Project Dhwani V2</strong> by <strong>YantraQ AI Private Limited</strong>.</p>' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin:0 0 18px;">' +
+    '<tr><td style="padding:14px 16px;font-size:13.5px;line-height:1.6;">' +
+    '<div style="font-weight:700;color:#0d2c4d;margin-bottom:6px;">Project Snapshot</div>' +
+    '• <strong>Scope:</strong> 24 chunks × 5–6 minutes each (2 hours total, single-speaker mono recording)<br>' +
+    '• <strong>Compensation:</strong> ₹750 per hour of approved audio (<strong>₹1,500 total</strong>)<br>' +
+    '• <strong>Payout Timeline:</strong> Processed within a maximum of <strong>45 days</strong> from your first production submission<br>' +
+    '• <strong>Schedule:</strong> <strong>Batch 1 (Chunks 1–12)</strong> within <strong>24–48 hrs</strong> → Wait for approval → <strong>Batch 2 (Chunks 13–24)</strong> within <strong>24–48 hrs</strong>' +
+    '</td></tr></table>' +
+    '<div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:12px;padding:16px 18px;margin:0 0 18px;">' +
+    '<div style="font-weight:700;color:#9a3412;font-size:14.5px;margin-bottom:10px;">Mandatory Steps Before Recording</div>' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13.8px;line-height:1.75;color:#1e293b;">' +
+    '<tr><td>1. <strong>Join Mandatory WhatsApp Production Group:</strong> <a href="' + DHWANI.WHATSAPP_GROUP_URL + '" style="color:#0b57d0;font-weight:700;">Join WhatsApp Group</a></td></tr>' +
+    '<tr><td>2. <strong>Read Complete Production Guidelines:</strong> <a href="' + DHWANI.GUIDE_URL + '" style="color:#0b57d0;font-weight:700;">Open Production Guide</a></td></tr>' +
+    '<tr><td>3. <strong>Submit Consent Form, Watch Noise-Removal Video Guide &amp; War Room:</strong> <a href="' + DHWANI.LINKS_URL + '" style="color:#0b57d0;font-weight:700;">Open Important Links</a></td></tr>' +
+    '<tr><td>4. <strong>Join YantraQ Discord Community:</strong> <a href="' + DHWANI.DISCORD_URL + '" style="color:#0b57d0;font-weight:700;">Join Discord Server</a></td></tr>' +
+    '<tr><td>5. <strong>Production Recording Portal:</strong> <a href="' + DHWANI.PORTAL_URL + '" style="color:#0b57d0;font-weight:700;">Open Recording Portal</a></td></tr>' +
+    '</table>' +
+    '<div style="margin-top:14px;text-align:center;">' +
+    '<a href="' + DHWANI.WHATSAPP_GROUP_URL + '" style="display:inline-block;background:#16a34a;color:#ffffff;text-decoration:none;font-weight:700;font-size:13.5px;padding:10px 18px;border-radius:8px;margin:4px;">Join WhatsApp Group</a>' +
+    '<a href="' + DHWANI.PORTAL_URL + '" style="display:inline-block;background:#0d2c4d;color:#ffffff;text-decoration:none;font-weight:700;font-size:13.5px;padding:10px 18px;border-radius:8px;margin:4px;">Open Recording Portal</a>' +
+    '</div></div>' +
+    '<div style="background:#edf6fb;border:1px solid #cfe2f3;border-radius:12px;padding:15px 18px;font-size:13.5px;line-height:1.65;">' +
+    '<div style="font-weight:700;color:#0b2d59;margin-bottom:6px;">Key Quality &amp; Recording Rules</div>' +
+    '• <strong>Zero Background Noise:</strong> Record in a quiet room and <strong>remove background noise BEFORE uploading</strong> (check the video guide in Important Links).<br>' +
+    '• <strong>Natural Speech Only:</strong> Speak naturally like a real conversation — avoid script-reading tone, unnatural pauses, echo/reverb, or low volume.<br>' +
+    '• <strong>Single Language &amp; Single Speaker:</strong> Record strictly in <strong>' + escapeHtml_(language) + '</strong> alone (V1 contributors / multiple languages are not allowed).<br>' +
+    '• <strong>Rework Window:</strong> Rework requests can come within 1 month; please re-submit within <strong>24–48 hours</strong>.' +
+    '</div>' +
+    '<p style="margin:20px 0 0;font-size:13.5px;color:#475569;">If you face any issue while recording or uploading, ping us in the WhatsApp Production Group or join the Open War Room link from Important Links.<br><br>Best regards,<br><strong style="color:#0d2c4d;">Team YantraQ AI</strong><br><a href="' + DHWANI.WEBSITE_URL + '" style="color:#0b57d0;">' + DHWANI.WEBSITE_URL + '</a></p>' +
+    '</td></tr></table></div>'
+  );
 }
 
 /* ============================================================================
@@ -509,9 +817,9 @@ function renderSamplingDashboard_(sheet, data) {
   sheet.getRange('B2').setValue(new Date()).setNumberFormat('dd-mmm-yyyy hh:mm:ss');
 
   sheet.getRange('A3:B8').setValues([
-    ['Total Samples in Internal', data.total],
-    ['Matched to Client Records', data.matched],
-    ['Unmatched / Review Required', data.unmatched.length],
+    ['Total Samples (Client Sheet)', data.total],
+    ['Matched / Added from Client', data.matched + ' matched / +' + data.appendedFromClient + ' added'],
+    ['Staged Drafts (Internal Only)', data.stagedDrafts],
     ['New Production Added (This Sync)', data.newProduction],
     ['Approved Missing Directory Email/Phone', data.missingContact],
     ['Target Voices per Language', DHWANI.TARGET_VOICES_PER_LANG]
@@ -569,9 +877,9 @@ function renderSamplingDashboard_(sheet, data) {
   // Matching / Data Warnings
   sheet.getRange(rPtr, 1).setValue('MATCHING / DATA WARNINGS').setFontWeight('bold').setFontColor(navy);
   const warnings = [];
-  data.unmatched.slice(0, 100).forEach(x => warnings.push(['Unmatched internal row ' + x]));
+  (data.warnings || []).slice(0, 100).forEach(w => warnings.push([w]));
   data.duplicateKeys.slice(0, 100).forEach(x => warnings.push(['Duplicate client key ' + x.replace(/\u0001/g, ' / ')]));
-  if (!warnings.length) warnings.push(['No sample matching warnings ✅']);
+  if (!warnings.length) warnings.push(['No data or V1 warnings ✅']);
   sheet.getRange(rPtr + 1, 1, warnings.length, 1).setValues(warnings);
 
   sheet.setFrozenRows(2);
@@ -694,7 +1002,7 @@ function renderProductionDashboard_(sheet, prodSheet) {
     ['Approved Chunks', totApproved],
     ['In Review Chunks', totInReview],
     ['Rework Chunks', totRework],
-    ['Fail / Rejected Chunks', totFail],
+    ['Rejected Chunks', totFail],
     ['Active Languages', langStats.size]
   ]);
   sheet.getRange('D3:D8').setFontWeight('bold').setBackground('#f8f9fa');
@@ -705,7 +1013,7 @@ function renderProductionDashboard_(sheet, prodSheet) {
 
   // Language Summary
   let rPtr = 10;
-  const langHdr = ['Language', 'Contributors', 'Batch 1 Done (12)', 'Batch 2 Done (24)', 'Total Chunks', 'Approved', 'In Review', 'Rework', 'Fail'];
+  const langHdr = ['Language', 'Contributors', 'Batch 1 Done (12)', 'Batch 2 Done (24)', 'Total Chunks', 'Approved', 'In Review', 'Rework', 'Rejected'];
   const langRows = [...langStats.entries()]
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([l, s]) => [l, s.contribs, s.b1Done, s.b2Done, s.uploaded, s.app, s.rev, s.rew, s.fail]);
@@ -715,7 +1023,7 @@ function renderProductionDashboard_(sheet, prodSheet) {
   const trkHdr = [
     'Name', 'Email ID', 'Mobile Number', 'Language', 'Portal Access',
     'Onboarding Email', 'WA Joined', '1-Click WhatsApp', 'Uploaded',
-    'Batch 1', 'Batch 2', 'Approved', 'In Review', 'Rework', 'Fail'
+    'Batch 1', 'Batch 2', 'Approved', 'In Review', 'Rework', 'Rejected'
   ];
   sheet.getRange(rPtr, 1).setValue('CONTRIBUTOR PRODUCTION TRACKER (Select a row & use Dhwani V2 menu to Open/Close Portal)')
     .setFontWeight('bold').setFontColor(navy);
@@ -829,42 +1137,261 @@ function classifyStatus_(status) {
   return 'Other';
 }
 
+function syncContributorDirectoryManual() {
+  const internal = SpreadsheetApp.openById(DHWANI.INTERNAL_ID);
+  ensureTabsAndSchema_(internal);
+  const warnings = [];
+  const res = syncContributorDirectory_(internal, warnings);
+  const msg = '✅ Directory Sync complete! Added: ' + res.added + ', Backfilled: ' + res.updated +
+    (warnings.length ? ('\n\nWarnings:\n' + warnings.join('\n')) : '');
+  SpreadsheetApp.getUi().alert(msg);
+}
+
+function syncContributorDirectory_(internal, warnings) {
+  const dir = requireSheet_(internal, DHWANI.DIRECTORY_TAB);
+  const lastRow = getLastDataRow_(dir, 1);
+  const existing = lastRow >= 2 ? dir.getRange(2, 1, lastRow - 1, 8).getDisplayValues() : [];
+
+  const byPersonKey = new Map();
+  const byName = new Map();
+  const dirtyRows = new Map();
+
+  existing.forEach((r, idx) => {
+    const rec = r.slice(0, 8).map(v => String(v || '').trim());
+    while (rec.length < 8) rec.push('');
+    const entry = { row: idx + 2, data: rec };
+    const pKey = personKey_(rec[0], rec[3]);
+    const nKey = clean_(rec[0]);
+    if (pKey && !byPersonKey.has(pKey)) byPersonKey.set(pKey, entry);
+    if (nKey && !byName.has(nKey)) byName.set(nKey, entry);
+  });
+
+  const rowsToAppend = [];
+  const upsert = (cand) => {
+    const name = String(cand.name || '').trim();
+    if (!name) return;
+    const email = String(cand.email || '').trim();
+    const mobile = formatPhoneText_(cand.mobile);
+    const lang = String(cand.lang || '').trim();
+    const age = String(cand.age || '').trim();
+    const gender = String(cand.gender || '').trim();
+    const nativePlace = String(cand.nativePlace || '').trim();
+    const currentPlace = String(cand.currentPlace || '').trim();
+
+    // Deduplicate strictly by Name + Language (vendor teams may share Email/Mobile across speakers)
+    const pKey = personKey_(name, lang);
+    const nKey = clean_(name);
+    const existingEntry = (pKey && byPersonKey.get(pKey)) ||
+      (!lang && nKey ? byName.get(nKey) : null);
+
+    if (existingEntry) {
+      const incoming = [name, email, mobile, lang, age, gender, nativePlace, currentPlace];
+      let changed = false;
+      for (let c = 1; c < 8; c++) {
+        if (!existingEntry.data[c] && incoming[c]) {
+          existingEntry.data[c] = incoming[c];
+          changed = true;
+        }
+      }
+      if (changed) dirtyRows.set(existingEntry.row, existingEntry.data);
+      return;
+    }
+
+    const rowData = [name, email, mobile, lang, age, gender, nativePlace, currentPlace];
+    const newEntry = { row: -1, data: rowData };
+    rowsToAppend.push(rowData);
+    if (pKey && !byPersonKey.has(pKey)) byPersonKey.set(pKey, newEntry);
+    if (nKey && !byName.has(nKey)) byName.set(nKey, newEntry);
+  };
+
+  // 1. Sync from Dhwani V2 CB Data -> Form responses 1
+  pullExternalDirectorySource_(DHWANI.CB_DATA_ID, DHWANI.CB_FORM_TAB, headers => ({
+    name: findColIdx_(headers, ['full name', 'name'], 1),
+    mobile: findColIdx_(headers, ['phone', 'whatsapp', 'mobile'], 2),
+    email: findColIdx_(headers, ['email'], 3),
+    gender: findColIdx_(headers, ['gender'], 4),
+    age: findColIdx_(headers, ['age'], 5),
+    currentPlace: findColIdx_(headers, ['city', 'current'], 6),
+    lang: findColIdx_(headers, ['native language', 'language'], 7),
+    nativePlace: findColIdx_(headers, ['region', 'district', 'originally', 'native'], 8)
+  }), upsert, warnings);
+
+  // 2. Sync from Project Dhwani Samples_V2 -> Sample for V2
+  pullExternalDirectorySource_(DHWANI.SAMPLES_V2_ID, DHWANI.SAMPLES_V2_TAB, headers => ({
+    name: findColIdx_(headers, ['name'], 0),
+    email: findColIdx_(headers, ['email'], 1),
+    mobile: findColIdx_(headers, ['phone', 'mobile'], 2),
+    age: findColIdx_(headers, ['age'], 3),
+    gender: findColIdx_(headers, ['gender'], 4),
+    nativePlace: findColIdx_(headers, ['native'], 5),
+    currentPlace: findColIdx_(headers, ['current'], 6),
+    lang: findColIdx_(headers, ['language'], 7)
+  }), upsert, warnings);
+
+  dirtyRows.forEach((rowData, rowNum) => {
+    dir.getRange(rowNum, 3).setNumberFormat('@');
+    dir.getRange(rowNum, 1, 1, 8).setValues([rowData]);
+  });
+
+  if (rowsToAppend.length) {
+    const appendStart = Math.max(lastRow + 1, 2);
+    dir.getRange(appendStart, 3, rowsToAppend.length, 1).setNumberFormat('@');
+    dir.getRange(appendStart, 1, rowsToAppend.length, 8).setValues(rowsToAppend);
+  }
+
+  return { added: rowsToAppend.length, updated: dirtyRows.size };
+}
+
+function pullExternalDirectorySource_(spreadsheetId, tabName, colMapper, upsertFn, warnings) {
+  try {
+    const book = SpreadsheetApp.openById(spreadsheetId);
+    const sh = book.getSheetByName(tabName);
+    if (!sh) {
+      if (warnings) warnings.push('Directory source tab missing: "' + tabName + '"');
+      return;
+    }
+    const vals = sh.getDataRange().getDisplayValues();
+    if (vals.length < 2) return;
+    const cols = colMapper(vals[0].map(h => clean_(h)));
+    for (let i = 1; i < vals.length; i++) {
+      const r = vals[i];
+      upsertFn({
+        name: r[cols.name],
+        email: r[cols.email],
+        mobile: r[cols.mobile],
+        lang: r[cols.lang],
+        age: r[cols.age],
+        gender: r[cols.gender],
+        nativePlace: r[cols.nativePlace],
+        currentPlace: r[cols.currentPlace]
+      });
+    }
+  } catch (err) {
+    if (warnings) {
+      warnings.push('Cannot access directory source "' + tabName + '" (' + spreadsheetId + '): ' + err.message);
+    }
+  }
+}
+
+function findColIdx_(headers, needles, fallbackIdx) {
+  for (let n = 0; n < needles.length; n++) {
+    const idx = headers.findIndex(h => h.includes(needles[n]));
+    if (idx !== -1) return idx;
+  }
+  return fallbackIdx;
+}
+
+function formatPhoneText_(value) {
+  return String(value == null ? '' : value).trim().replace(/^'+/, '');
+}
+
+function skeletonKey_(name, language) {
+  const n = clean_(name).replace(/[^a-z0-9]/g, '').replace(/[aeiou]/g, '');
+  const l = clean_(language);
+  return n && l ? n + '\u0001' + l : '';
+}
+
 function getDirectory_(book) {
   const dir = requireSheet_(book, DHWANI.DIRECTORY_TAB);
   const v = dir.getDataRange().getDisplayValues();
-  const map = new Map();
-  map.byName = new Map();
+  const byPersonKey = new Map();
+  const byName = new Map();
+  const bySkeletonLang = new Map();
   v.slice(1).forEach(row => {
     const name = String(row[0] || '').trim();
     const email = String(row[1] || '').trim();
-    const mobile = String(row[2] || '').trim();
+    const mobile = formatPhoneText_(row[2]);
     const lang = String(row[3] || '').trim();
+    if (!name) return;
     const key = personKey_(name, lang);
+    const skKey = skeletonKey_(name, lang);
     const info = { email, mobile };
-    if (key) map.set(key, info);
-    if (clean_(name) && !map.byName.has(clean_(name))) map.byName.set(clean_(name), info);
+    if (key) byPersonKey.set(key, info);
+    if (clean_(name) && !byName.has(clean_(name))) byName.set(clean_(name), info);
+    if (skKey) {
+      if (!bySkeletonLang.has(skKey)) bySkeletonLang.set(skKey, info);
+      else bySkeletonLang.set(skKey, null); // Ambiguous skeleton: never guess
+    }
   });
-  return map;
+  return { byPersonKey, byName, bySkeletonLang };
+}
+
+function lookupDirectoryContact_(directory, name, lang) {
+  const pKey = personKey_(name, lang);
+  const skKey = skeletonKey_(name, lang);
+  return directory.byPersonKey.get(pKey) ||
+    directory.byName.get(clean_(name)) ||
+    (skKey && directory.bySkeletonLang.get(skKey)) ||
+    { email: '', mobile: '' };
+}
+
+function compactBlankProductionRows_(production) {
+  const lastRow = getLastDataRow_(production, 1);
+  if (lastRow < 2) return;
+  const lastCol = Math.max(8, production.getLastColumn());
+  const rows = production.getRange(2, 1, lastRow - 1, lastCol).getDisplayValues();
+  let runEnd = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i];
+    const hasIdentity = String(r[0] || '').trim() !== '' || String(r[1] || '').trim() !== '';
+    const hasAudio = r.slice(7).some(cell => String(cell || '').trim() !== '');
+    if (!hasIdentity && !hasAudio) {
+      if (runEnd === -1) runEnd = i;
+    } else if (runEnd !== -1) {
+      const startRow = i + 3; // first blank row in contiguous run
+      const count = runEnd - i;
+      production.deleteRows(startRow, count);
+      runEnd = -1;
+    }
+  }
+  if (runEnd !== -1) {
+    production.deleteRows(2, runEnd + 1);
+  }
+}
+
+function getPreviousSamplingApprovedOrder_(samplingDash, existingProd) {
+  const order = [];
+  if (samplingDash && samplingDash.getLastRow() >= 2) {
+    const vals = samplingDash.getRange(1, 1, samplingDash.getLastRow(), 4).getDisplayValues();
+    let inSection = false;
+    for (let i = 0; i < vals.length; i++) {
+      const colA = clean_(vals[i][0]);
+      if (colA === 'sr. no.' && clean_(vals[i][2]) === 'language' && clean_(vals[i][3]) === 'contributor name') {
+        inSection = true;
+        continue;
+      }
+      if (inSection) {
+        if (!vals[i][3] || colA.startsWith('matching')) break;
+        const pKey = personKey_(vals[i][3], vals[i][2]);
+        if (pKey) order.push(pKey);
+      }
+    }
+  }
+  if (!order.length && existingProd && existingProd.byPersonKey) {
+    existingProd.byPersonKey.forEach((_, pKey) => order.push(pKey));
+  }
+  return order;
 }
 
 function getExistingProduction_(sheet) {
-  const rows = sheet.getLastRow();
+  const rows = getLastDataRow_(sheet, 1);
   const byPersonKey = new Map();
-  const byName = new Set();
-  const byEmail = new Set();
+  const byName = new Map();
   if (rows >= 2) {
-    sheet.getRange(2, 1, rows - 1, 4).getDisplayValues().forEach((r, i) => {
+    sheet.getRange(2, 1, rows - 1, 5).getDisplayValues().forEach((r, i) => {
       const name = String(r[0] || '').trim();
       const email = String(r[1] || '').trim();
-      const mobile = String(r[2] || '').trim();
+      const mobile = formatPhoneText_(r[2]);
       const lang = String(r[3] || '').trim();
+      const emailStatus = String(r[4] || '').trim();
+      if (!name && !email) return;
+      const entry = { row: i + 2, email, mobile, lang, emailStatus };
       const key = personKey_(name, lang);
-      if (key && !byPersonKey.has(key)) byPersonKey.set(key, { row: i + 2, email, mobile });
-      if (clean_(name)) byName.add(clean_(name));
-      if (clean_(email)) byEmail.add(clean_(email));
+      if (key && !byPersonKey.has(key)) byPersonKey.set(key, entry);
+      if (clean_(name) && !byName.has(clean_(name))) byName.set(clean_(name), entry);
     });
   }
-  return { byPersonKey, byName, byEmail };
+  return { byPersonKey, byName };
 }
 
 function bump_(map, key, status) {
@@ -891,20 +1418,23 @@ function escapeHtml_(s) {
 function getV1Exclusions_(book) {
   const sh = requireSheet_(book, DHWANI.V1_TAB);
   const last = sh.getLastRow();
-  const rows = last > 1 ? sh.getRange(2, 1, last - 1, 2).getDisplayValues() : [];
-  return {
-    names: new Set(rows.map(r => clean_(r[0])).filter(Boolean)),
-    emails: new Set(rows.map(r => clean_(r[1])).filter(Boolean))
-  };
+  const rows = last > 1 ? sh.getRange(2, 1, last - 1, 1).getDisplayValues() : [];
+  const names = new Set();
+  rows.forEach(r => {
+    const n = clean_(r[0]);
+    if (n) names.add(n);
+  });
+  return { names };
 }
 
 function installV1WarningFormatting_(book) {
   requireSheet_(book, DHWANI.V1_TAB);
   const samples = requireSheet_(book, DHWANI.SAMPLE_TAB);
   const production = requireSheet_(book, DHWANI.PRODUCTION_TAB);
+  // Check Name only for V1 duplicates (vendor teams may share Email/Mobile across speakers)
   const rules = [
     [samples, '=AND($F2<>"",COUNTIF(INDIRECT("\'Delivered for V1\'!$A$2:$A$1000"),TRIM($F2))>0)'],
-    [production, '=AND($A2<>"",OR(COUNTIF(INDIRECT("\'Delivered for V1\'!$A$2:$A$1000"),TRIM($A2))>0,AND($B2<>"",COUNTIF(INDIRECT("\'Delivered for V1\'!$B$2:$B$1000"),TRIM($B2))>0)))']
+    [production, '=AND($A2<>"",COUNTIF(INDIRECT("\'Delivered for V1\'!$A$2:$A$1000"),TRIM($A2))>0)']
   ];
   rules.forEach(([sh, formula]) => {
     const existing = sh.getConditionalFormatRules().filter(rule => {
@@ -928,17 +1458,14 @@ function dhwaniV1GuardOnEdit(e) {
   if (![DHWANI.SAMPLE_TAB, DHWANI.PRODUCTION_TAB].includes(name)) return;
   const colStart = e.range.getColumn(), colEnd = e.range.getLastColumn();
   if (name === DHWANI.SAMPLE_TAB && (colStart > 6 || colEnd < 6)) return;
-  if (name === DHWANI.PRODUCTION_TAB && (colStart > 2 || colEnd < 1)) return;
+  if (name === DHWANI.PRODUCTION_TAB && (colStart > 1 || colEnd < 1)) return;
   const v1 = getV1Exclusions_(book);
   const first = Math.max(e.range.getRow(), 2), last = e.range.getLastRow();
   if (last < first) return;
-  const values = name === DHWANI.SAMPLE_TAB
-    ? sh.getRange(first, 6, last - first + 1, 1).getDisplayValues()
-    : sh.getRange(first, 1, last - first + 1, 2).getDisplayValues();
+  const colIdx = name === DHWANI.SAMPLE_TAB ? 6 : 1;
+  const values = sh.getRange(first, colIdx, last - first + 1, 1).getDisplayValues();
   const hits = values.map((row, i) => {
-    const isMatch = v1.names.has(clean_(row[0])) ||
-      (name === DHWANI.PRODUCTION_TAB && row[1] && v1.emails.has(clean_(row[1])));
-    return isMatch ? (row[0] || row[1]) + ' (row ' + (first + i) + ')' : '';
+    return v1.names.has(clean_(row[0])) ? (row[0] + ' (row ' + (first + i) + ')') : '';
   }).filter(Boolean);
   if (hits.length) {
     book.toast('V1 already delivered: ' + hits.slice(0, 4).join(', ') +
@@ -951,14 +1478,14 @@ function auditDhwaniV1Duplicates() {
   const book = SpreadsheetApp.openById(DHWANI.INTERNAL_ID);
   const v1 = getV1Exclusions_(book);
   const matches = [];
-  [[DHWANI.SAMPLE_TAB, 6, 1], [DHWANI.PRODUCTION_TAB, 1, 2]].forEach(([tab, startCol, width]) => {
+  [[DHWANI.SAMPLE_TAB, 6], [DHWANI.PRODUCTION_TAB, 1]].forEach(([tab, colIdx]) => {
     const sh = requireSheet_(book, tab);
     if (sh.getLastRow() < 2) return;
-    sh.getRange(2, startCol, sh.getLastRow() - 1, width)
+    sh.getRange(2, colIdx, sh.getLastRow() - 1, 1)
       .getDisplayValues().forEach((row, i) => {
-        if (v1.names.has(clean_(row[0])) ||
-            (width === 2 && row[1] && v1.emails.has(clean_(row[1]))))
-          matches.push(tab + ' row ' + (i + 2) + ': ' + (row[0] || row[1]));
+        if (v1.names.has(clean_(row[0]))) {
+          matches.push(tab + ' row ' + (i + 2) + ': ' + row[0]);
+        }
       });
   });
   Logger.log(matches.length ? matches.join('\n') : 'No V1 duplicates detected.');

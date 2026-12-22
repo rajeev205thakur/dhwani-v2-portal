@@ -178,6 +178,7 @@ export default function Dashboard({ user, profiles, onStatusUpdate, onLogout }) 
                         index={chunk.index}
                         status={chunk.status}
                         feedback={chunk.feedback}
+                        name={user.name}
                         email={user.email}
                         language={activeProfile.language}
                         onStatusUpdate={(idx, status) => {
@@ -219,6 +220,7 @@ export default function Dashboard({ user, profiles, onStatusUpdate, onLogout }) 
           <AudioChunk
             key={`${activeProfile.language}-${nextChunkIndex}`}
             index={nextChunkIndex}
+            name={user.name}
             email={user.email}
             language={activeProfile.language}
             onStatusUpdate={(idx, status) => onStatusUpdate(activeProfile.language, idx, status)}
