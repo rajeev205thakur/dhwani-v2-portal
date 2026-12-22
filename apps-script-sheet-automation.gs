@@ -643,14 +643,48 @@ function setSelectedPortalAccess_(newState) {
  * AUTOMATIC & MANUAL ONBOARDING EMAIL (FROM YANTRAQ MAIL)
  * ============================================================================ */
 
+function resolveCurrentMailbox_() {
+  const tryEmail = (raw) => {
+    const s = String(raw || '').trim();
+    const m = s.match(/<([^>]+)>/);
+    const addr = clean_(m ? m[1] : s);
+    return addr.includes('@') ? addr : '';
+  };
+
+  let eff = '';
+  try { eff = tryEmail(Session.getEffectiveUser().getEmail()); } catch (_) {}
+  if (eff) return eff;
+  try { eff = tryEmail(Session.getActiveUser().getEmail()); } catch (_) {}
+  if (eff) return eff;
+
+  try {
+    const cache = CacheService.getUserCache();
+    const cached = cache ? tryEmail(cache.get('dhwani_v2_mailbox')) : '';
+    if (cached) return cached;
+
+    const threads = GmailApp.search('in:sent', 0, 5);
+    for (let i = 0; i < threads.length; i++) {
+      const msgs = threads[i].getMessages();
+      for (let j = msgs.length - 1; j >= 0; j--) {
+        const fromAddr = tryEmail(msgs[j].getFrom());
+        if (fromAddr) {
+          if (cache) cache.put('dhwani_v2_mailbox', fromAddr, 21600);
+          return fromAddr;
+        }
+      }
+    }
+  } catch (_) {}
+  return '';
+}
+
 function canSendAsOfficialYantraQ_() {
   const target = clean_(DHWANI.SENDER_ALIAS);
   try {
-    const eff = clean_(Session.getEffectiveUser().getEmail());
+    const eff = resolveCurrentMailbox_();
     if (eff === target) return { ok: true, isAlias: false, effective: eff };
     const aliases = GmailApp.getAliases().map(a => clean_(a));
-    if (aliases.includes(target)) return { ok: true, isAlias: true, effective: eff };
-    return { ok: false, effective: Session.getEffectiveUser().getEmail() || 'unknown' };
+    if (aliases.includes(target)) return { ok: true, isAlias: true, effective: eff || 'alias' };
+    return { ok: false, effective: eff || 'unknown' };
   } catch (err) {
     return { ok: false, effective: 'unknown', error: err.message };
   }
