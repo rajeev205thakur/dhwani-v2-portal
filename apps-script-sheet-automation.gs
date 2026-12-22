@@ -30,7 +30,7 @@ const DHWANI = Object.freeze({
   // Official Project Dhwani V2 Links
   GUIDE_URL: 'https://docs.google.com/document/d/1zP5BfcU-GDHMi_o2F-IEbmDRU_odS1P5yRXeHkrPnzI/edit?tab=t.0',
   LINKS_URL: 'https://docs.google.com/document/d/1zP5BfcU-GDHMi_o2F-IEbmDRU_odS1P5yRXeHkrPnzI/edit?tab=t.ylnenj31rcc4',
-  WHATSAPP_GROUP_URL: 'https://chat.whatsapp.com/B6Spw2cRUb40F6QX4KXHpm',
+  WHATSAPP_GROUP_URL: 'https://chat.whatsapp.com/FrI6oizSgpp5ftTwHDj1US',
   DISCORD_URL: 'https://discord.gg/2ZcQqqF3r',
   WEBSITE_URL: 'https://yantraqai.com/',
   PORTAL_URL: 'https://dhwani-v2-portal.netlify.app/', // Live V2 Netlify Portal URL
