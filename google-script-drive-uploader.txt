@@ -1,0 +1,25 @@
+function doPost(e) {
+  try {
+    var data = JSON.parse(e.postData.contents);
+
+    // V2 Drive Folder ID under kumar.rajeev.rajeev205@gmail.com ("Dhwani V2 Production Audio")
+    var folderId = "1E3Pe38SQZ9XXnJXdcDDS3qYTK7DdKM56";
+    var folder = DriveApp.getFolderById(folderId);
+
+    var decoded = Utilities.base64Decode(data.base64Audio);
+    var blob = Utilities.newBlob(decoded, "audio/wav", data.filename);
+
+    var file = folder.createFile(blob);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+    return ContentService.createTextOutput(JSON.stringify({
+      success: true,
+      url: file.getUrl()
+    })).setMimeType(ContentService.MimeType.JSON);
+  } catch (error) {
+    return ContentService.createTextOutput(JSON.stringify({
+      success: false,
+      error: error.toString()
+    })).setMimeType(ContentService.MimeType.JSON);
+  }
+}
