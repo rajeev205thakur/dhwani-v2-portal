@@ -799,7 +799,7 @@ function buildOnboardingEmailHtml_(name, language) {
     '<div style="margin:0;background:#eef3f9;padding:28px 12px;font-family:Arial,Helvetica,sans-serif;color:#1d3650;">' +
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #d7e3f1;">' +
     '<tr><td style="background:#0d2c4d;padding:26px 24px;text-align:center;border-bottom:4px solid #f97316;">' +
-    '<div style="display:inline-block;background:#f97316;color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.8px;padding:5px 14px;border-radius:999px;">YANTRAQ AI · PROJECT DHWANI V2</div>' +
+    '<div style="display:inline-block;background:#f97316;color:#ffffff;font-size:11px;font-weight:700;letter-spacing:0.8px;padding:5px 14px;border-radius:999px;">YANTRAQ AI &middot; PROJECT DHWANI V2</div>' +
     '<h1 style="color:#ffffff;font-size:23px;line-height:1.3;margin:12px 0 6px;">Congratulations, ' + escapeHtml_(name) + '!</h1>' +
     '<div style="color:#dcecf7;font-size:14px;">You have been selected for <strong style="color:#ffffff;">' + escapeHtml_(language) + '</strong> Production</div>' +
     '</td></tr>' +
@@ -811,29 +811,29 @@ function buildOnboardingEmailHtml_(name, language) {
     '<p style="margin:0 0 8px;font-size:13.8px;line-height:1.6;">Our team will add you to our official <strong>WhatsApp Production Group</strong> very soon and explain the complete process in detail. <strong>Please begin recording only after our team connects with you on WhatsApp.</strong></p>' +
     '<p style="margin:0;font-size:13.8px;line-height:1.6;">In the meantime, please review the guidelines, consent form, and video walkthrough below:</p>' +
     '<div style="margin-top:12px;">' +
-    '• <strong>1. Read Full Production Guidelines:</strong> <a href="' + DHWANI.GUIDE_URL + '" style="color:#0b57d0;font-weight:700;">Open Production Guide</a><br>' +
-    '• <strong>2. Important Links (Consent Form &amp; Video Guide):</strong> <a href="' + DHWANI.LINKS_URL + '" style="color:#0b57d0;font-weight:700;">Open Important Links</a><br>' +
-    '• <strong>3. Production Recording Portal:</strong> <a href="' + DHWANI.PORTAL_URL + '" style="color:#0b57d0;font-weight:700;">Open Recording Portal</a>' +
+    '&bull; <strong>1. Read Full Production Guidelines:</strong> <a href="' + DHWANI.GUIDE_URL + '" style="color:#0b57d0;font-weight:700;">Open Production Guide</a><br>' +
+    '&bull; <strong>2. Important Links (Consent Form &amp; Video Guide):</strong> <a href="' + DHWANI.LINKS_URL + '" style="color:#0b57d0;font-weight:700;">Open Important Links</a><br>' +
+    '&bull; <strong>3. Production Recording Portal:</strong> <a href="' + DHWANI.PORTAL_URL + '" style="color:#0b57d0;font-weight:700;">Open Recording Portal</a>' +
     '</div></div>' +
     '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;font-size:13.5px;line-height:1.65;">' +
     '<div style="font-weight:700;color:#0d2c4d;margin-bottom:6px;">Quick Project Summary</div>' +
-    '• <strong>Scope:</strong> 24 chunks × 5–6 minutes (2 hours total, single-speaker mono in <strong>' + escapeHtml_(language) + '</strong>)<br>' +
-    '• <strong>Compensation:</strong> ₹750/hr of approved audio (<strong>₹1,500 total</strong>), payout within max <strong>45 days</strong> from first submission<br>' +
-    '• <strong>Schedule:</strong> Batch 1 (Chunks 1–12) in 24–48 hrs → Team approval → Batch 2 (Chunks 13–24) in 24–48 hrs<br>' +
-    '• <strong>Audio Quality:</strong> Quiet room, natural conversational tone, and <strong>background noise removal is mandatory</strong> before uploading' +
+    '&bull; <strong>Scope:</strong> 24 chunks &times; 5&ndash;6 minutes (2 hours total, single-speaker mono in <strong>' + escapeHtml_(language) + '</strong>)<br>' +
+    '&bull; <strong>Compensation:</strong> &#8377;750/hr of approved audio (<strong>&#8377;1,500 total</strong>), payout within max <strong>45 days</strong> from first submission<br>' +
+    '&bull; <strong>Schedule:</strong> Batch 1 (Chunks 1&ndash;12) in 24&ndash;48 hrs &rarr; Team approval &rarr; Batch 2 (Chunks 13&ndash;24) in 24&ndash;48 hrs<br>' +
+    '&bull; <strong>Audio Quality:</strong> Quiet room, natural conversational tone, and <strong>background noise removal is mandatory</strong> before uploading' +
     '</div>' +
     '<p style="margin:20px 0 0;font-size:14px;color:#1e293b;">Best regards,<br><strong>Team YantraQ AI</strong></p>' +
     '</td></tr>' +
     '<tr><td style="background:#f0f6fc;padding:20px 18px;text-align:center;border-top:1px solid #e2ecf6;">' +
     '<div style="font-size:11.5px;font-weight:700;letter-spacing:0.6px;color:#0d2c4d;margin-bottom:12px;">FOLLOW &amp; CONNECT WITH YANTRAQ AI</div>' +
     '<div>' +
-    '<a href="' + DHWANI.WEBSITE_URL + '" style="' + pillStyle + '">🌐 Website</a>' +
-    '<a href="' + DHWANI.INSTAGRAM_URL + '" style="' + pillStyle + '">📸 Instagram</a>' +
-    '<a href="' + DHWANI.LINKEDIN_URL + '" style="' + pillStyle + '">💼 LinkedIn</a>' +
-    '<a href="' + DHWANI.WHATSAPP_CHANNEL_URL + '" style="' + pillStyle + '">💬 WhatsApp</a>' +
-    '<a href="' + DHWANI.DISCORD_COMMUNITY_URL + '" style="' + pillStyle + '">🎮 Discord</a>' +
+    '<a href="' + DHWANI.WEBSITE_URL + '" style="' + pillStyle + '">&#127760; Website</a>' +
+    '<a href="' + DHWANI.INSTAGRAM_URL + '" style="' + pillStyle + '">&#128248; Instagram</a>' +
+    '<a href="' + DHWANI.LINKEDIN_URL + '" style="' + pillStyle + '">&#128188; LinkedIn</a>' +
+    '<a href="' + DHWANI.WHATSAPP_CHANNEL_URL + '" style="' + pillStyle + '">&#128172; WhatsApp</a>' +
+    '<a href="' + DHWANI.DISCORD_COMMUNITY_URL + '" style="' + pillStyle + '">&#127918; Discord</a>' +
     '</div>' +
-    '<div style="margin-top:12px;font-size:11.5px;color:#64748b;">© 2026 YantraQ AI · Quality That Drives Better AI.</div>' +
+    '<div style="margin-top:12px;font-size:11.5px;color:#64748b;">&copy; 2026 YantraQ AI &middot; Quality That Drives Better AI.</div>' +
     '</td></tr></table></div>'
   );
 }
